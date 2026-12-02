@@ -40,3 +40,18 @@ def test_wrap_angle_boundary_is_half_open():
     for a in (-7.0, -3.2, 3.2, 10.0):
         w = wrap_angle(a)
         assert -math.pi < w <= math.pi
+
+
+@pytest.mark.parametrize("v", [(1.0, 2.0, 3.0), (-4.5, 0.0, -7.25), (0.0, 0.0, 0.0)])
+def test_ned_enu_roundtrip(v):
+    # NED -> ENU -> NED gives the same point
+    assert ned_to_enu(ned_to_enu(v)) == pytest.approx(v)
+
+
+def test_ned_to_enu_axes():
+    # north->y, east->x, down->-z
+    assert ned_to_enu((1.0, 2.0, -3.0)) == pytest.approx((2.0, 1.0, 3.0))
+
+
+def test_spawn_origin_back_to_enu():
+    assert ned_to_enu(enu_spawn_to_ned_origin(3.0, 2.0)) == pytest.approx((3.0, 2.0, 0.0))
