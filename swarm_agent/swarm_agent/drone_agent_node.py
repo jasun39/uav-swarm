@@ -1,0 +1,215 @@
+"""drone_agent: one drone, takeoff / hover / land via PX4 Offboard.
+
+Position math is done in the shared world NED frame; setpoints are converted
+to the drone's PX4-local NED frame right before sending.
+"""
+import os
+from typing import Optional
+
+import rclpy
+from ament_index_python.packages import get_package_share_directory
+from rcl_interfaces.msg import ParameterDescriptor, ParameterType
+from rclpy.node import Node
+
+from swarm_agent.flight_state_machine import (
+    CMD_TAKEOFF,
+    FlightState,
+    FlightStateMachine,
+)
+from swarm_agent.frames import (
+    enu_spawn_to_ned_origin,
+    local_to_world,
+    world_to_local,
+)
+from swarm_agent.vehicle_interface import VehicleInterface, load_px4_topics
+from swarm_interfaces.msg import AgentState, SwarmCommand
+
+Vec3 = tuple[float, float, float]
+
+# States in which the drone holds the takeoff point.
+_TAKEOFF_TARGET_STATES = (
+    FlightState.ARMING,
+    FlightState.TAKING_OFF,
+    FlightState.HOVER,
+    FlightState.MISSION,
+)
+
+CONTROL_HZ = 20.0
+STATE_HZ = 10.0
+
+
+def compute_target(state: FlightState, takeoff_xy_yaw: Optional[tuple[float, float, float]],
+                   takeoff_alt_m: float, cur_world: Vec3,
+                   cur_yaw: float) -> tuple[Vec3, float]:
+    """World-NED target position and yaw for the current flight state.
+
+    takeoff_xy_yaw: (x, y, yaw) captured when TAKEOFF was accepted.
+    """
+    if state in _TAKEOFF_TARGET_STATES and takeoff_xy_yaw is not None:
+        x, y, yaw = takeoff_xy_yaw
+        return (x, y, -takeoff_alt_m), yaw
+    return cur_world, cur_yaw
+
+
+def _bootstrap_agent_id(args=None) -> int:
+    """Read agent_id (CLI / param-file overrides) via a throwaway node."""
+    tmp = Node('drone_agent_bootstrap')
+    try:
+        tmp.declare_parameter('agent_id', 1)
+        return int(tmp.get_parameter('agent_id').value)
+    finally:
+        tmp.destroy_node()
+
+
+class DroneAgent(Node):
+    def __init__(self, agent_id: int):
+        super().__init__(f'drone_agent_{agent_id}')
+        self._agent_id = agent_id
+        p = self._declare_params()
+
+        role = p['role']
+        if role not in ('leader', 'follower'):
+            raise ValueError(f"role must be 'leader' or 'follower', got {role!r}")
+        self._role = AgentState.ROLE_LEADER if role == 'leader' else AgentState.ROLE_FOLLOWER
+        self._leader_id = p['leader_id']
+
+        self._origin = enu_spawn_to_ned_origin(p['spawn_x_enu'], p['spawn_y_enu'])
+
+        topics_file = p['px4_topics_file']
+        if not topics_file:
+            topics_file = os.path.join(
+                get_package_share_directory('swarm_agent'), 'config', 'px4_topics.yaml')
+        self._vehicle = VehicleInterface(self, agent_id, load_px4_topics(topics_file))
+        self._fsm = FlightStateMachine(takeoff_alt_m=p['takeoff_alt'])
+
+        self._takeoff_xy_yaw: Optional[tuple[float, float, float]] = None
+        self._last_state = self._fsm.state
+        self._seq = 0
+
+        self._state_pub = self.create_publisher(AgentState, p['state_pub_topic'], 10)
+        self.create_subscription(SwarmCommand, p['command_topic'], self._on_command, 10)
+        self.create_timer(1.0 / CONTROL_HZ, self._control_step)
+        self.create_timer(1.0 / STATE_HZ, self._publish_state)
+        self.get_logger().info(
+            f'drone_agent_{agent_id} up: role={role}, origin_ned={self._origin}')
+
+    def _declare_params(self) -> dict:
+        dbl_arr = ParameterDescriptor(type=ParameterType.PARAMETER_DOUBLE_ARRAY)
+        defaults = {
+            'spawn_x_enu': 0.0, 'spawn_y_enu': 0.0, 'role': 'follower',
+            'leader_id': 1, 'swarm_ids': [1], 'formation_shape': 'v',
+            'formation_spacing': 3.0, 'rotate_with_leader': True,
+            'takeoff_alt': 5.0, 'acceptance_radius': 0.5, 'leader_timeout_s': 1.0,
+            'state_pub_topic': '/swarm/agent_state',
+            'state_sub_topic': '/swarm/agent_state',
+            'command_topic': '/swarm/command', 'px4_topics_file': '',
+        }
+        for name, default in defaults.items():
+            self.declare_parameter(name, default)
+        self.declare_parameter('waypoints', [], dbl_arr)
+        self.declare_parameter('agent_id', self._agent_id)
+        out = {n: self.get_parameter(n).value for n in defaults}
+        out['waypoints'] = list(self.get_parameter('waypoints').value)
+        return out
+
+    # --- helpers -----------------------------------------------------------
+    def _now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _world_pose(self) -> Optional[tuple[Vec3, float]]:
+        local = self._vehicle.local_position()
+        yaw = self._vehicle.yaw()
+        if local is None or yaw is None:
+            return None
+        return local_to_world(local, self._origin), yaw
+
+    # --- commands ----------------------------------------------------------
+    def _on_command(self, msg: SwarmCommand) -> None:
+        if msg.target_id not in (0, self._agent_id):
+            return
+        now_s = self._now_s()
+        if msg.command == CMD_TAKEOFF:
+            pose = self._world_pose()
+            if pose is None:
+                self.get_logger().warn('TAKEOFF ignored: no local position yet')
+                return
+            world, yaw = pose
+            self._fsm.on_command(
+                msg.command, now_s, msg.altitude if msg.altitude > 0 else None)
+            if self._fsm.state == FlightState.ARMING:
+                self._takeoff_xy_yaw = (world[0], world[1], yaw)
+        else:
+            self._fsm.on_command(msg.command, now_s)
+
+    # --- control loop ------------------------------------------------------
+    def _control_step(self) -> None:
+        snap = self._vehicle.snapshot()
+        pose = self._world_pose()
+        if snap is None or pose is None:
+            return
+        actions = self._fsm.step(snap, self._now_s())
+        if actions.request_offboard:
+            self._vehicle.set_offboard()
+        if actions.request_arm:
+            self._vehicle.arm()
+        if actions.request_land:
+            self._vehicle.land()
+
+        if self._fsm.state != self._last_state:
+            self.get_logger().info(
+                f'{self._last_state.name} -> {self._fsm.state.name}')
+            self._last_state = self._fsm.state
+
+        if self._fsm.state == FlightState.LANDING:
+            # PX4 is in its own Land mode; an ongoing offboard stream keeps the
+            # land detector from reporting landed in SITL, so go silent.
+            return
+
+        world, yaw = pose
+        target, target_yaw = compute_target(
+            self._fsm.state, self._takeoff_xy_yaw, self._fsm.takeoff_alt_m, world, yaw)
+        self._vehicle.send_setpoint(world_to_local(target, self._origin), target_yaw)
+        self._fsm.note_setpoint_sent()
+
+    # --- telemetry ---------------------------------------------------------
+    def _publish_state(self) -> None:
+        pose = self._world_pose()
+        vel = self._vehicle.velocity()
+        if pose is None or vel is None:
+            return
+        snap = self._vehicle.snapshot()
+        msg = AgentState()
+        msg.stamp = self.get_clock().now().to_msg()
+        msg.seq = self._seq
+        msg.agent_id = self._agent_id
+        msg.role = self._role
+        msg.leader_id = self._leader_id
+        msg.flight_state = int(self._fsm.state)
+        msg.armed = bool(snap.armed) if snap is not None else False
+        msg.position_ned = [float(v) for v in pose[0]]
+        msg.velocity_ned = [float(v) for v in vel]
+        msg.yaw = float(pose[1])
+        msg.battery_remaining = float(self._vehicle.battery())
+        self._state_pub.publish(msg)
+        self._seq += 1
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = DroneAgent(_bootstrap_agent_id(args))
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    except ValueError as e:
+        print(f'drone_agent: configuration error: {e}')
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

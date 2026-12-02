@@ -10,7 +10,10 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        ('share/' + package_name + '/config', ['config/px4_topics.yaml']),
+        ('share/' + package_name + '/config', [
+            'config/px4_topics.yaml',
+            'config/agent_defaults.yaml',
+        ]),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -25,6 +28,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'drone_agent = swarm_agent.drone_agent_node:main',
         ],
     },
 )
