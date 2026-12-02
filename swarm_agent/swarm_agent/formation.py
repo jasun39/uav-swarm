@@ -8,7 +8,7 @@ from typing import Sequence
 
 from swarm_agent.frames import Vec3
 
-SHAPES = ("line", "column", "v")
+SHAPES = ("line", "column", "v", "ring")
 
 
 def formation_offsets(shape: str, n: int, spacing: float) -> list[Vec3]:
@@ -18,6 +18,11 @@ def formation_offsets(shape: str, n: int, spacing: float) -> list[Vec3]:
     column: in trail behind the leader -> (-i*s, 0, 0).
     v: row r = (i + 1) // 2, alternating right/left -> (-r*s, +-r*s, 0).
     Odd slot index -> right (+), even -> left (-).
+    ring: leader in the centre, m = n - 1 followers evenly on one circle of radius
+    R = max(s, s / (2 sin(pi/m))) (neighbour spacing >= s; m = 1 -> R = s). Slot i has
+    angle th = pi - (pi/m if m is even else 0) + 2 pi (i-1)/m, measured from forward
+    towards right, -> (R cos th, R sin th, 0). Slot 1 is directly behind for odd m
+    (m = 2: right, then left); the layout is mirror-symmetric about the flight axis.
     """
     if shape not in SHAPES:
         raise ValueError(f"unknown formation shape: {shape!r}")
@@ -25,6 +30,16 @@ def formation_offsets(shape: str, n: int, spacing: float) -> list[Vec3]:
         raise ValueError("n must be >= 1")
     s = float(spacing)
     offsets: list[Vec3] = [(0.0, 0.0, 0.0)]
+    if shape == "ring":
+        m = n - 1
+        if m == 0:
+            return offsets
+        radius = s if m == 1 else max(s, s / (2.0 * math.sin(math.pi / m)))
+        start = math.pi - (math.pi / m if m % 2 == 0 else 0.0)
+        for i in range(1, n):
+            th = start + 2.0 * math.pi * (i - 1) / m
+            offsets.append((radius * math.cos(th), radius * math.sin(th), 0.0))
+        return offsets
     for i in range(1, n):
         k = (i + 1) // 2
         side = 1.0 if i % 2 == 1 else -1.0

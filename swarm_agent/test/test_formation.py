@@ -16,7 +16,7 @@ def test_leader_slot_is_origin():
     assert formation_offsets("v", 5, 2.0)[0] == (0.0, 0.0, 0.0)
 
 
-@pytest.mark.parametrize("shape", ["line", "column", "v"])
+@pytest.mark.parametrize("shape", ["line", "column", "v", "ring"])
 def test_offsets_min_distance(shape):
     offs = formation_offsets(shape, 8, 2.0)
     assert len(offs) == 8
@@ -38,6 +38,32 @@ def test_exact_offsets():
     assert formation_offsets("line", 4, 2.0) == [
         (0.0, 0.0, 0.0), (0.0, 2.0, 0.0), (0.0, -2.0, 0.0), (0.0, 4.0, 0.0)]
     assert formation_offsets("v", 3, 2.0) == [(0.0, 0.0, 0.0), (-2.0, 2.0, 0.0), (-2.0, -2.0, 0.0)]
+
+
+def test_ring_radius_equal_for_all_followers():
+    for off in formation_offsets("ring", 3, 2.0)[1:]:
+        assert math.hypot(off[0], off[1]) == pytest.approx(2.0)
+    expected = 2.0 / (2.0 * math.sin(math.pi / 7))
+    for off in formation_offsets("ring", 8, 2.0)[1:]:
+        assert math.hypot(off[0], off[1]) == pytest.approx(expected)
+        assert off[2] == 0.0
+
+
+@pytest.mark.parametrize("n", [4, 5])
+def test_ring_mirror_symmetric(n):
+    offs = formation_offsets("ring", n, 2.0)
+    for f, r, d in offs:
+        assert any(pytest.approx((f, -r, d)) == o for o in offs)
+
+
+def test_ring_layout_examples():
+    o3 = formation_offsets("ring", 3, 2.0)
+    assert o3[0] == (0.0, 0.0, 0.0)
+    assert o3[1] == pytest.approx((0.0, 2.0, 0.0))
+    assert o3[2] == pytest.approx((0.0, -2.0, 0.0))
+    assert formation_offsets("ring", 4, 2.0)[1] == pytest.approx((-2.0, 0.0, 0.0), abs=1e-9)
+    assert formation_offsets("ring", 2, 2.0)[1] == pytest.approx((-2.0, 0.0, 0.0))
+    assert formation_offsets("ring", 1, 2.0) == [(0.0, 0.0, 0.0)]
 
 
 def test_slot_index():
