@@ -11,6 +11,8 @@
   <depend>px4_msgs</depend>
   <depend>swarm_interfaces</depend>
 
+  <exec_depend>python3-yaml</exec_depend>
+
   <test_depend>python3-pytest</test_depend>
 
   <export>
