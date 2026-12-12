@@ -25,3 +25,13 @@ def test_waypoints_from_flat():
 def test_waypoints_from_flat_bad_length():
     with pytest.raises(ValueError):
         waypoints_from_flat([1, 2, 3, 4])
+
+
+def test_tracker_reset_restarts_route():
+    t = WaypointTracker([(10, 0, -5), (10, 10, -5)], 0.5)
+    t.target((10, 0, -5))
+    t.target((10, 10, -5))
+    assert t.done
+    t.reset()
+    assert not t.done
+    assert t.target((0, 0, -5)) == (10, 0, -5)

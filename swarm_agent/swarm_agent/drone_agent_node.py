@@ -190,6 +190,8 @@ class DroneAgent(Node):
             self.get_logger().info(f'{self._last_state.name} -> {state.name}')
             if state == FlightState.HOVER:
                 self._hold_pos = world
+            if state == FlightState.MISSION and self._waypoints is not None:
+                self._waypoints.reset()  # every mission starts at the first waypoint
             self._last_state = state
 
         if state == FlightState.LANDING:

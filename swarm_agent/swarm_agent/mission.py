@@ -28,6 +28,11 @@ class WaypointTracker:
         self._idx = 0
         self.done = False
 
+    def reset(self) -> None:
+        """Restart the route from the first waypoint."""
+        self._idx = 0
+        self.done = False
+
     def target(self, pos_ned: Sequence[float]) -> Vec3:
         if not self.done and math.dist(pos_ned, self._wps[self._idx]) <= self._radius:
             if self._idx == len(self._wps) - 1:
