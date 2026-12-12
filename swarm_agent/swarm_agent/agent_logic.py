@@ -13,6 +13,7 @@ class LeaderInfo:
     position_ned: Vec3
     yaw: float
     received_s: float
+    airborne: bool = True
 
 
 class LeaderTracker:
@@ -24,10 +25,10 @@ class LeaderTracker:
         self._latest: Optional[LeaderInfo] = None
 
     def update(self, msg_agent_id: int, position_ned: Vec3, yaw: float,
-               now_s: float) -> None:
+               now_s: float, airborne: bool = True) -> None:
         if msg_agent_id != self._leader_id or msg_agent_id == self._own_id:
             return
-        self._latest = LeaderInfo(msg_agent_id, tuple(position_ned), yaw, now_s)
+        self._latest = LeaderInfo(msg_agent_id, tuple(position_ned), yaw, now_s, airborne)
 
     def latest(self) -> Optional[LeaderInfo]:
         return self._latest
@@ -43,7 +44,8 @@ def compute_target(state: FlightState, is_leader: bool, hold_pos: Vec3,
     the leader itself is always ok. Without a fresh leader a follower holds hold_pos.
     """
     leader_ok = is_leader or (
-        leader is not None and now_s - leader.received_s <= leader_timeout_s)
+        leader is not None and leader.airborne
+        and now_s - leader.received_s <= leader_timeout_s)
 
     if state in (FlightState.ARMING, FlightState.TAKING_OFF):
         return (hold_pos[0], hold_pos[1], -takeoff_alt), leader_ok
@@ -57,3 +59,27 @@ def compute_target(state: FlightState, is_leader: bool, hold_pos: Vec3,
                                      rotate_with_leader), leader_ok
         return hold_pos, leader_ok
     return hold_pos, leader_ok
+
+
+class LeaderLossMonitor:
+    """Detects real losses / regains of a usable leader while HOVER/MISSION.
+
+    step() returns 'stale' (loss, or entering HOVER/MISSION without a usable
+    leader; once), 'regained' (False->True while in HOVER/MISSION) or None.
+    Outside HOVER/MISSION the memory is reset, so re-entering with a usable
+    leader logs nothing.
+    """
+
+    def __init__(self) -> None:
+        self._prev_ok: Optional[bool] = None
+
+    def step(self, in_follow_states: bool, leader_ok: bool) -> Optional[str]:
+        if not in_follow_states:
+            self._prev_ok = None
+            return None
+        prev, self._prev_ok = self._prev_ok, leader_ok
+        if leader_ok == prev:
+            return None
+        if leader_ok:
+            return 'regained' if prev is False else None
+        return 'stale'

@@ -14,7 +14,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
-from swarm_agent.agent_logic import LeaderTracker, compute_target
+from swarm_agent.agent_logic import LeaderLossMonitor, LeaderTracker, compute_target
 from swarm_agent.flight_state_machine import (
     CMD_TAKEOFF,
     FlightState,
@@ -97,7 +97,7 @@ class DroneAgent(Node):
 
         self._takeoff_xy_yaw: Optional[tuple[float, float, float]] = None
         self._hold_pos: Optional[Vec3] = None
-        self._leader_ok = False
+        self._loss_monitor = LeaderLossMonitor()
         self._last_state = self._fsm.state
         self._seq = 0
 
@@ -142,8 +142,13 @@ class DroneAgent(Node):
         return local_to_world(local, self._origin), yaw
 
     def _on_agent_state(self, msg: AgentState) -> None:
+        try:
+            airborne = FlightState(msg.flight_state) in (
+                FlightState.HOVER, FlightState.MISSION)
+        except ValueError:
+            airborne = False
         self._leader_tracker.update(
-            msg.agent_id, tuple(msg.position_ned), msg.yaw, self._now_s())
+            msg.agent_id, tuple(msg.position_ned), msg.yaw, self._now_s(), airborne)
 
     # --- commands ----------------------------------------------------------
     def _on_command(self, msg: SwarmCommand) -> None:
@@ -204,17 +209,15 @@ class DroneAgent(Node):
                 self._leader_timeout_s, mission_target, self._offset_frd,
                 self._rotate_with_leader)
         target, leader_ok = compute_target(*args)
-        if (not self._is_leader and state in (FlightState.HOVER, FlightState.MISSION)
-                and leader_ok != self._leader_ok):
-            if leader_ok:
-                self.get_logger().info('leader regained')
-            else:
+        if not self._is_leader:
+            event = self._loss_monitor.step(
+                state in (FlightState.HOVER, FlightState.MISSION), leader_ok)
+            if event == 'stale':
                 self.get_logger().warn('leader stale, holding')
                 self._hold_pos = world
                 target = world
-            self._leader_ok = leader_ok
-        elif state not in (FlightState.HOVER, FlightState.MISSION):
-            self._leader_ok = False
+            elif event == 'regained':
+                self.get_logger().info('leader regained')
 
         target_yaw = self._takeoff_xy_yaw[2] if airborne else yaw
         self._vehicle.send_setpoint(world_to_local(target, self._origin), target_yaw)

@@ -89,3 +89,34 @@ def test_leader_ok_reported_in_every_state():
         assert ok
         _, ok = compute_target(st, False, HOLD, 5.0, None, 10.0, 1.0, MT, OFF, True)
         assert not ok
+
+
+def test_not_airborne_leader_is_not_followed():
+    leader = LeaderInfo(1, (10.0, 0.0, -0.1), 0.0, 9.9, False)
+    for st in (FlightState.HOVER, FlightState.MISSION):
+        tgt, ok = compute_target(st, False, HOLD, 5.0, leader, 10.0, 1.0, None, OFF, True)
+        assert not ok and tgt == HOLD
+
+
+def test_leader_tracker_stores_airborne():
+    lt = LeaderTracker(own_id=2, leader_id=1)
+    lt.update(1, (1, 0, -5), 0.0, 1.0)
+    assert lt.latest().airborne is True
+    lt.update(1, (1, 0, -5), 0.0, 1.0, airborne=False)
+    assert lt.latest().airborne is False
+
+
+def test_loss_monitor_events():
+    from swarm_agent.agent_logic import LeaderLossMonitor
+    m = LeaderLossMonitor()
+    assert m.step(False, False) is None          # on the ground: silent
+    assert m.step(True, True) is None            # enter HOVER with usable leader
+    assert m.step(True, True) is None
+    assert m.step(True, False) == 'stale'        # real loss
+    assert m.step(True, False) is None           # once only
+    assert m.step(True, True) == 'regained'
+    assert m.step(False, True) is None           # leave follow states
+    assert m.step(True, True) is None            # re-entry: no log
+    assert m.step(False, False) is None
+    assert m.step(True, False) == 'stale'        # enter without usable leader
+    assert m.step(True, False) is None
