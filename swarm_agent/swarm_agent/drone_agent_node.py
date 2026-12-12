@@ -26,7 +26,7 @@ from swarm_agent.frames import (
     local_to_world,
     world_to_local,
 )
-from swarm_agent.mission import WaypointTracker, waypoints_from_flat
+from swarm_agent.mission import SpeedLimitedTarget, WaypointTracker, waypoints_from_flat
 from swarm_agent.vehicle_interface import VehicleInterface, load_px4_topics
 from swarm_interfaces.msg import AgentState, SwarmCommand
 
@@ -84,6 +84,10 @@ class DroneAgent(Node):
         waypoints = waypoints_from_flat(p['waypoints'])
         self._waypoints = (
             WaypointTracker(waypoints, p['acceptance_radius']) if waypoints else None)
+        mission_speed = float(p['mission_speed'])
+        if mission_speed <= 0:
+            raise ValueError(f'mission_speed must be > 0, got {mission_speed}')
+        self._carrot = SpeedLimitedTarget(mission_speed)
         self._leader_tracker = LeaderTracker(agent_id, self._leader_id)
 
         self._origin = enu_spawn_to_ned_origin(p['spawn_x_enu'], p['spawn_y_enu'])
@@ -115,6 +119,7 @@ class DroneAgent(Node):
             'leader_id': 1, 'swarm_ids': [1], 'formation_shape': 'v',
             'formation_spacing': 3.0, 'rotate_with_leader': True,
             'takeoff_alt': 5.0, 'acceptance_radius': 0.5, 'leader_timeout_s': 1.0,
+            'mission_speed': 2.0,
             'state_pub_topic': '/swarm/agent_state',
             'state_sub_topic': '/swarm/agent_state',
             'command_topic': '/swarm/command', 'px4_topics_file': '',
@@ -192,6 +197,7 @@ class DroneAgent(Node):
                 self._hold_pos = world
             if state == FlightState.MISSION and self._waypoints is not None:
                 self._waypoints.reset()  # every mission starts at the first waypoint
+                self._carrot.reset(world)
             self._last_state = state
 
         if state == FlightState.LANDING:
@@ -204,7 +210,8 @@ class DroneAgent(Node):
         hold_pos = self._hold_pos if airborne and self._hold_pos is not None else world
         mission_target = None
         if self._is_leader and state == FlightState.MISSION and self._waypoints is not None:
-            mission_target = self._waypoints.target(world)
+            goal = self._waypoints.target(world)  # switching uses the actual position
+            mission_target = self._carrot.update(goal, now_s)
 
         leader = self._leader_tracker.latest()
         args = (state, self._is_leader, hold_pos, self._fsm.takeoff_alt_m, leader, now_s,

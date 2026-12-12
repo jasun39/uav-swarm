@@ -8,6 +8,7 @@
     rotate_with_leader: true
     takeoff_alt: 5.0
     acceptance_radius: 0.5
+    mission_speed: 2.0
     leader_timeout_s: 1.0
     state_pub_topic: /swarm/agent_state
     state_sub_topic: /swarm/agent_state
