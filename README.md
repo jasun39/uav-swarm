@@ -21,7 +21,9 @@ Build (from `~/ros2_px4_ws`) and launch N x500 drones in one Gazebo world:
     ros2 launch swarm_bringup swarm.launch.py num_drones:=3 headless:=true
 
 Launch arguments: `num_drones`, `spacing` (spawn grid, m), `formation_shape`,
-`leader_id`, `headless`, `px4_dir` (default `~/PX4-Autopilot`), `record_bag`.
+`leader_id`, `headless`, `px4_dir` (default `~/PX4-Autopilot`), `record_bag`, `log_dir` (default `~/swarm_logs`).
+`swarm_monitor` writes `<YYYYmmdd-HHMMSS>_states.csv` (every AgentState) and `_formation.csv`
+(rms/max formation error of followers in MISSION, 10 Hz) to `log_dir`.
 Formation spacing and leader waypoints live in `swarm_bringup/config/swarm.yaml`.
 
 Commands (`command`: 1 = TAKEOFF, 2 = START_MISSION, 3 = HOLD, 4 = LAND; `target_id: 0` = all

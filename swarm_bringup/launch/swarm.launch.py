@@ -28,7 +28,7 @@ def _int(name, value):
 def _launch_setup(context):
     cfg = {k: LaunchConfiguration(k).perform(context) for k in (
         'num_drones', 'spacing', 'formation_shape', 'leader_id', 'headless',
-        'px4_dir', 'record_bag')}
+        'px4_dir', 'record_bag', 'log_dir')}
     n = _int('num_drones', cfg['num_drones'])
     leader_id = _int('leader_id', cfg['leader_id'])
     if n < 1:
@@ -78,6 +78,15 @@ def _launch_setup(context):
             name=f'drone_agent_{k}', output='screen',
             parameters=param_files + [params]))
 
+    actions.append(Node(
+        package='swarm_agent', executable='swarm_monitor',
+        name='swarm_monitor', output='screen',
+        parameters=param_files + [{
+            'formation_shape': cfg['formation_shape'],
+            'leader_id': leader_id,
+            'log_dir': cfg['log_dir'],
+        }]))
+
     if record_bag:
         actions.append(ExecuteProcess(
             cmd=['ros2', 'bag', 'record', '/swarm/agent_state', '/swarm/command'],
@@ -90,6 +99,7 @@ def generate_launch_description():
         ('num_drones', '3'), ('spacing', '3.0'), ('formation_shape', 'v'),
         ('leader_id', '1'), ('headless', 'false'),
         ('px4_dir', '~/PX4-Autopilot'), ('record_bag', 'false'),
+        ('log_dir', '~/swarm_logs'),
     ]
     return LaunchDescription(
         [DeclareLaunchArgument(n, default_value=d) for n, d in args]

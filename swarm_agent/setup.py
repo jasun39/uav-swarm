@@ -30,6 +30,7 @@ setup(
         'console_scripts': [
             'drone_agent = swarm_agent.drone_agent_node:main',
             'swarm_watch = swarm_agent.swarm_watch_node:main',
+            'swarm_monitor = swarm_agent.swarm_monitor_node:main',
         ],
     },
 )
