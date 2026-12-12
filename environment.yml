@@ -1,0 +1,24 @@
+# Conda environment for ANALYSIS of experiment results (CSV / rosbag exports).
+#
+# Do NOT use it to build or run ROS 2 / PX4: they require the system Python
+# (/usr/bin/python3) with apt-installed ROS Jazzy packages. Use this environment
+# in a separate terminal only.
+#
+#   conda env create -f environment.yml
+#   conda activate uav-swarm-analysis
+#   conda env update -f environment.yml --prune   # after editing this file
+name: uav-swarm-analysis
+channels:
+  - conda-forge
+  - nodefaults     # conda-forge only (no Anaconda "defaults" channels / ToS)
+dependencies:
+  - python=3.12
+  - numpy
+  - pandas
+  - scipy          # confidence intervals, statistical tests
+  - matplotlib
+  - seaborn
+  - pyyaml         # reading swarm.yaml / experiment configs
+  - pytest
+  - jupyterlab
+  - ipykernel
