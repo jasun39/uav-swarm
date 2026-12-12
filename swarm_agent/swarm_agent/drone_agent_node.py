@@ -14,23 +14,26 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
+from swarm_agent.agent_logic import LeaderTracker, compute_target
 from swarm_agent.flight_state_machine import (
     CMD_TAKEOFF,
     FlightState,
     FlightStateMachine,
 )
+from swarm_agent.formation import formation_offsets, slot_index
 from swarm_agent.frames import (
     enu_spawn_to_ned_origin,
     local_to_world,
     world_to_local,
 )
+from swarm_agent.mission import WaypointTracker, waypoints_from_flat
 from swarm_agent.vehicle_interface import VehicleInterface, load_px4_topics
 from swarm_interfaces.msg import AgentState, SwarmCommand
 
 Vec3 = tuple[float, float, float]
 
-# States in which the drone holds the takeoff point.
-_TAKEOFF_TARGET_STATES = (
+# States in which the drone is airborne (takeoff yaw is kept).
+_AIRBORNE_STATES = (
     FlightState.ARMING,
     FlightState.TAKING_OFF,
     FlightState.HOVER,
@@ -39,19 +42,6 @@ _TAKEOFF_TARGET_STATES = (
 
 CONTROL_HZ = 20.0
 STATE_HZ = 10.0
-
-
-def compute_target(state: FlightState, takeoff_xy_yaw: Optional[tuple[float, float, float]],
-                   takeoff_alt_m: float, cur_world: Vec3,
-                   cur_yaw: float) -> tuple[Vec3, float]:
-    """World-NED target position and yaw for the current flight state.
-
-    takeoff_xy_yaw: (x, y, yaw) captured when TAKEOFF was accepted.
-    """
-    if state in _TAKEOFF_TARGET_STATES and takeoff_xy_yaw is not None:
-        x, y, yaw = takeoff_xy_yaw
-        return (x, y, -takeoff_alt_m), yaw
-    return cur_world, cur_yaw
 
 
 def should_capture_takeoff(prev: FlightState, new: FlightState) -> bool:
@@ -81,6 +71,21 @@ class DroneAgent(Node):
         self._role = AgentState.ROLE_LEADER if role == 'leader' else AgentState.ROLE_FOLLOWER
         self._leader_id = p['leader_id']
 
+        swarm_ids = [int(i) for i in p['swarm_ids']]
+        for name, value in (('agent_id', agent_id), ('leader_id', self._leader_id)):
+            if value not in swarm_ids:
+                raise ValueError(f'{name} {value} not in swarm_ids {swarm_ids}')
+        self._is_leader = agent_id == self._leader_id
+        self._offset_frd = formation_offsets(
+            p['formation_shape'], len(swarm_ids), p['formation_spacing'])[
+                slot_index(agent_id, swarm_ids, self._leader_id)]
+        self._rotate_with_leader = bool(p['rotate_with_leader'])
+        self._leader_timeout_s = float(p['leader_timeout_s'])
+        waypoints = waypoints_from_flat(p['waypoints'])
+        self._waypoints = (
+            WaypointTracker(waypoints, p['acceptance_radius']) if waypoints else None)
+        self._leader_tracker = LeaderTracker(agent_id, self._leader_id)
+
         self._origin = enu_spawn_to_ned_origin(p['spawn_x_enu'], p['spawn_y_enu'])
 
         topics_file = p['px4_topics_file']
@@ -91,10 +96,13 @@ class DroneAgent(Node):
         self._fsm = FlightStateMachine(takeoff_alt_m=p['takeoff_alt'])
 
         self._takeoff_xy_yaw: Optional[tuple[float, float, float]] = None
+        self._hold_pos: Optional[Vec3] = None
+        self._leader_ok = False
         self._last_state = self._fsm.state
         self._seq = 0
 
         self._state_pub = self.create_publisher(AgentState, p['state_pub_topic'], 10)
+        self.create_subscription(AgentState, p['state_sub_topic'], self._on_agent_state, 10)
         self.create_subscription(SwarmCommand, p['command_topic'], self._on_command, 10)
         self.create_timer(1.0 / CONTROL_HZ, self._control_step)
         self.create_timer(1.0 / STATE_HZ, self._publish_state)
@@ -133,6 +141,10 @@ class DroneAgent(Node):
             return None
         return local_to_world(local, self._origin), yaw
 
+    def _on_agent_state(self, msg: AgentState) -> None:
+        self._leader_tracker.update(
+            msg.agent_id, tuple(msg.position_ned), msg.yaw, self._now_s())
+
     # --- commands ----------------------------------------------------------
     def _on_command(self, msg: SwarmCommand) -> None:
         if msg.target_id not in (0, self._agent_id):
@@ -149,6 +161,7 @@ class DroneAgent(Node):
                 msg.command, now_s, msg.altitude if msg.altitude > 0 else None)
             if should_capture_takeoff(prev, self._fsm.state):
                 self._takeoff_xy_yaw = (world[0], world[1], yaw)
+                self._hold_pos = world
         else:
             self._fsm.on_command(msg.command, now_s)
 
@@ -166,19 +179,44 @@ class DroneAgent(Node):
         if actions.request_land:
             self._vehicle.land()
 
-        if self._fsm.state != self._last_state:
-            self.get_logger().info(
-                f'{self._last_state.name} -> {self._fsm.state.name}')
-            self._last_state = self._fsm.state
+        world, yaw = pose
+        state = self._fsm.state
+        if state != self._last_state:
+            self.get_logger().info(f'{self._last_state.name} -> {state.name}')
+            if state == FlightState.HOVER:
+                self._hold_pos = world
+            self._last_state = state
 
-        if self._fsm.state == FlightState.LANDING:
+        if state == FlightState.LANDING:
             # PX4 is in its own Land mode; an ongoing offboard stream keeps the
             # land detector from reporting landed in SITL, so go silent.
             return
 
-        world, yaw = pose
-        target, target_yaw = compute_target(
-            self._fsm.state, self._takeoff_xy_yaw, self._fsm.takeoff_alt_m, world, yaw)
+        now_s = self._now_s()
+        airborne = state in _AIRBORNE_STATES and self._takeoff_xy_yaw is not None
+        hold_pos = self._hold_pos if airborne and self._hold_pos is not None else world
+        mission_target = None
+        if self._is_leader and state == FlightState.MISSION and self._waypoints is not None:
+            mission_target = self._waypoints.target(world)
+
+        leader = self._leader_tracker.latest()
+        args = (state, self._is_leader, hold_pos, self._fsm.takeoff_alt_m, leader, now_s,
+                self._leader_timeout_s, mission_target, self._offset_frd,
+                self._rotate_with_leader)
+        target, leader_ok = compute_target(*args)
+        if (not self._is_leader and state in (FlightState.HOVER, FlightState.MISSION)
+                and leader_ok != self._leader_ok):
+            if leader_ok:
+                self.get_logger().info('leader regained')
+            else:
+                self.get_logger().warn('leader stale, holding')
+                self._hold_pos = world
+                target = world
+            self._leader_ok = leader_ok
+        elif state not in (FlightState.HOVER, FlightState.MISSION):
+            self._leader_ok = False
+
+        target_yaw = self._takeoff_xy_yaw[2] if airborne else yaw
         self._vehicle.send_setpoint(world_to_local(target, self._origin), target_yaw)
         self._fsm.note_setpoint_sent()
 
