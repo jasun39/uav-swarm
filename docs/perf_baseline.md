@@ -20,7 +20,7 @@ Task 9, last task of Stage A. Headless measurements of the Leader-Follower swarm
 Launch (one per N, from a clean state, no PX4 / gz / agent processes running):
 
     ros2 launch swarm_bringup swarm.launch.py num_drones:=N headless:=true \
-        formation_shape:=v log_dir:=/tmp/claude-1000/t9_logs/N<N>
+        formation_shape:=v log_dir:=/tmp/perf/N<N>
 
 Spawn grid: 3.0 m along east, leader is agent 1. PX4 instance k >= 2 starts at
 10 + 4(k-2) s after the launch, so instance 8 starts at about 34 s and instance 10 at
@@ -135,14 +135,12 @@ Notes on the table:
   further back the slot, the later the follower arrives, so it grows with N. The 3.6 m (N = 8)
   and 15.2 m (N = 10) maxima therefore come from slot convergence, not from CPU load
   or controller lag (RTF is about 1.0 and the settled error is the same for all N).
+  Size: rms up to 6.0 m (N = 10); without the first 2 s the max_error maxima are 2.6 to 3.2 m.
+  It is a single decaying burst, not sustained.
 
 - The moving-phase rms of about 2.2 m is the tracking lag of the followers behind a leader
   that moves at 2 m/s; it is the same for every N, so it is a property of the controller
   and not of the load. The settled error is about 4 cm median, about 10 cm p95.
-- Mission start transient: in the first 1 to 2 s after START_MISSION the monitor reports a
-  large error that decays quickly: max_error 3.6 m (N = 8) and 15.2 m (N = 10), rms up to
-  6.0 m (N = 10). Without the first 2 s the maxima are 2.6 to 3.2 m. The 15 m value is a
-  single decaying burst, not sustained.
 - Minimum distance (see also the safety list below): no collision happened, no agent crashed, flipped, disarmed or landed
   in MISSION (altitude stayed between -5.03 and -4.49 m, all agents stayed in state 4
   until LAND, all reached LANDED). The closest approach is NOT in the mission but in

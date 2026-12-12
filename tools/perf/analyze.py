@@ -9,6 +9,8 @@ minimum pairwise 3D distance of airborne agents (z < -1), and CPU/load from top.
 Mission window = first leader MISSION row .. +60 s, cut 0.3 s before the first LAND.
 """
 import csv,glob,math,sys,statistics as st,re
+if len(sys.argv)!=2 or not glob.glob(sys.argv[1]+'/*_states.csv'):
+    print(__doc__); sys.exit(2)
 d=sys.argv[1]
 S=list(csv.DictReader(open(glob.glob(d+'/*_states.csv')[0])))
 F=list(csv.DictReader(open(glob.glob(d+'/*_formation.csv')[0])))
@@ -77,7 +79,7 @@ try:
     idle=[];grp={}
     for it in its:
         m=re.search(r'([\d,.]+) be',it); idle.append(float(m.group(1).replace(',','.')))
-        lm=re.search(r'load average: ([\d,. ]+)',txt[-1])
+        lm=re.search(r'load average: ([\d,. ]+)',it)
         for line in it.splitlines():
             p=line.split()
             if len(p)>=12 and p[0].isdigit():
