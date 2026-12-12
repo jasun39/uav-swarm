@@ -29,6 +29,7 @@ setup(
     entry_points={
         'console_scripts': [
             'drone_agent = swarm_agent.drone_agent_node:main',
+            'swarm_watch = swarm_agent.swarm_watch_node:main',
         ],
     },
 )
