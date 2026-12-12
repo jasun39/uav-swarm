@@ -4,11 +4,13 @@ Position math is done in the shared world NED frame; setpoints are converted
 to the drone's PX4-local NED frame right before sending.
 """
 import os
+import sys
 from typing import Optional
 
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from rcl_interfaces.msg import ParameterDescriptor, ParameterType
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from swarm_agent.flight_state_machine import (
@@ -49,6 +51,11 @@ def compute_target(state: FlightState, takeoff_xy_yaw: Optional[tuple[float, flo
         x, y, yaw = takeoff_xy_yaw
         return (x, y, -takeoff_alt_m), yaw
     return cur_world, cur_yaw
+
+
+def should_capture_takeoff(prev: FlightState, new: FlightState) -> bool:
+    """True only when the FSM actually entered ARMING (not for a duplicate TAKEOFF)."""
+    return prev != FlightState.ARMING and new == FlightState.ARMING
 
 
 def _bootstrap_agent_id(args=None) -> int:
@@ -134,9 +141,10 @@ class DroneAgent(Node):
                 self.get_logger().warn('TAKEOFF ignored: no local position yet')
                 return
             world, yaw = pose
+            prev = self._fsm.state
             self._fsm.on_command(
                 msg.command, now_s, msg.altitude if msg.altitude > 0 else None)
-            if self._fsm.state == FlightState.ARMING:
+            if should_capture_takeoff(prev, self._fsm.state):
                 self._takeoff_xy_yaw = (world[0], world[1], yaw)
         else:
             self._fsm.on_command(msg.command, now_s)
@@ -194,16 +202,20 @@ class DroneAgent(Node):
         self._seq += 1
 
 
-def main(args=None) -> None:
+def main(args=None) -> int:
     rclpy.init(args=args)
     node = None
     try:
-        node = DroneAgent(_bootstrap_agent_id(args))
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
-    except ValueError as e:
-        print(f'drone_agent: configuration error: {e}')
+        try:
+            node = DroneAgent(_bootstrap_agent_id(args))
+        except ValueError as e:
+            print(f'drone_agent: configuration error: {e}', file=sys.stderr)
+            return 2
+        try:
+            rclpy.spin(node)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass
+        return 0
     finally:
         if node is not None:
             node.destroy_node()
@@ -212,4 +224,4 @@ def main(args=None) -> None:
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

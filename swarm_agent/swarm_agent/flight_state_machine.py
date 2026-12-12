@@ -74,6 +74,7 @@ class FlightStateMachine:
                 if altitude is not None and altitude > 0:
                     self._takeoff_alt_m = altitude
                 self.state = FlightState.ARMING
+                self._setpoints = 0  # fresh warmup for every arming attempt
                 self._arming_start = now_s
                 self._last_request = None
         elif command == CMD_START_MISSION:

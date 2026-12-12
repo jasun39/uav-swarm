@@ -87,7 +87,24 @@ def test_error_takeoff_retries_arming():
     assert fsm.state == FlightState.ERROR
     fsm.on_command(CMD_TAKEOFF, 7.0)
     assert fsm.state == FlightState.ARMING
+    for _ in range(10):  # warmup counter restarts on every ARMING entry
+        fsm.note_setpoint_sent()
     assert fsm.step(snap(), 7.1).request_arm
+
+
+def test_takeoff_after_landed_needs_fresh_warmup():
+    fsm = _hovering()
+    fsm.on_command(CMD_LAND, 10.0)
+    fsm.step(snap(True, True, 5.0, False), 10.0)
+    fsm.step(snap(False, False, 0.0, True), 20.0)
+    assert fsm.state == FlightState.LANDED
+    fsm.on_command(CMD_TAKEOFF, 21.0)
+    assert fsm.state == FlightState.ARMING
+    for _ in range(9):
+        fsm.note_setpoint_sent()
+    assert not fsm.step(snap(), 21.1).request_arm
+    fsm.note_setpoint_sent()
+    assert fsm.step(snap(), 21.2).request_arm
 
 
 def test_hold_from_mission_goes_hover():
