@@ -9,9 +9,10 @@ from typing import Optional
 
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from rcl_interfaces.msg import ParameterDescriptor, ParameterType
+from rclpy.exceptions import ParameterUninitializedException
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 
 from swarm_agent.flight_state_machine import (
     CMD_TAKEOFF,
@@ -101,7 +102,6 @@ class DroneAgent(Node):
             f'drone_agent_{agent_id} up: role={role}, origin_ned={self._origin}')
 
     def _declare_params(self) -> dict:
-        dbl_arr = ParameterDescriptor(type=ParameterType.PARAMETER_DOUBLE_ARRAY)
         defaults = {
             'spawn_x_enu': 0.0, 'spawn_y_enu': 0.0, 'role': 'follower',
             'leader_id': 1, 'swarm_ids': [1], 'formation_shape': 'v',
@@ -113,10 +113,13 @@ class DroneAgent(Node):
         }
         for name, default in defaults.items():
             self.declare_parameter(name, default)
-        self.declare_parameter('waypoints', [], dbl_arr)
+        self.declare_parameter('waypoints', Parameter.Type.DOUBLE_ARRAY)
         self.declare_parameter('agent_id', self._agent_id)
         out = {n: self.get_parameter(n).value for n in defaults}
-        out['waypoints'] = list(self.get_parameter('waypoints').value)
+        try:
+            out['waypoints'] = list(self.get_parameter('waypoints').value)
+        except ParameterUninitializedException:  # typed-only declaration, no override
+            out['waypoints'] = []
         return out
 
     # --- helpers -----------------------------------------------------------

@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    takeoff_alt: 5.0
+    leader_timeout_s: 1.0
+    formation_spacing: 3.0
+    # Leader waypoints: flat [x, y, z, ...] in world NED, z = -5.0 (5 m up).
+    waypoints: [15.0, 0.0, -5.0, 15.0, 15.0, -5.0, 0.0, 15.0, -5.0, 0.0, 0.0, -5.0]
